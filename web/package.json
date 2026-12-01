@@ -17,7 +17,7 @@
     "test:db": "vitest run tests/db"
   },
   "engines": {
-    "node": ">=20.9"
+    "node": "24.x"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1127.0",
