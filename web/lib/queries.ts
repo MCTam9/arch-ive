@@ -710,6 +710,8 @@ export type ItemDetail = {
   node_code: string | null;
   payload: Record<string, unknown> | null;
   citations: {
+    /** Null when the cited page has no source_page row (no render). */
+    page_id: string | null;
     page_index: number | null;
     printed_page_label: string | null;
     document_slug: string;
@@ -725,6 +727,29 @@ export type ItemDetail = {
   // those tables exist (tableExists() guard below) and carry rows for this
   // item; otherwise empty, never an error.
   scopes: { title: string; code: string | null; applies: boolean; target_text: string | null; note: string | null }[];
+  /** Every figure on a page this item cites, in page then reading order.
+   *  Linked by page rather than by guidance.figure_ids, which is empty for
+   *  every guidance item in the corpus -- the page is the only link the
+   *  extractor actually recorded. */
+  figures: ItemFigure[];
+  /** The item's doc_node and its ancestors, root first -- the breadcrumb.
+   *  Empty when the item has no node. node_code/node_title above are its
+   *  last element, kept because other readers already use them. */
+  section_path: { code: string | null; title: string | null }[];
+};
+
+export type ItemFigure = {
+  id: string;
+  page_id: string;
+  page_index: number;
+  printed_page_label: string | null;
+  code: string | null;
+  caption: string | null;
+  vlm_description: string | null;
+  vlm_model: string | null;
+  image_key: string | null;
+  /** [x0, y0, x1, y1] in PDF points, top-left origin, as on PageAsset. */
+  bbox: number[] | null;
 };
 
 /** Reads knowledge_item, not v_retrievable_item, deliberately: this is a
@@ -812,7 +837,7 @@ export async function getKnowledgeItem(
       // The scan comes along with the citation: this used to render only in
       // the review queue, so deciding an item was also the act of hiding the
       // page it was extracted from.
-      `SELECT c.page_index, c.printed_page_label, d.slug AS document_slug,
+      `SELECT p.id::text AS page_id, c.page_index, c.printed_page_label, d.slug AS document_slug,
               d.title AS document_title,
               p.page_image_key, p.width_pt, p.height_pt
        FROM citation c
@@ -850,13 +875,190 @@ export async function getKnowledgeItem(
       scopes = rows;
     }
 
+    const figures = await client.query<ItemFigure>(
+      // EXISTS rather than a join on citation: an item can cite the same page
+      // twice, and a join would show each figure on it twice.
+      //
+      // bbox is cast to float8[] because pg hands numeric[] back as strings;
+      // getSourcePage gets numbers by going through json_agg, which this
+      // query does not.
+      //
+      // Reading order is top-to-bottom, then left-to-right: bbox[2] is y0 and
+      // bbox[1] is x0 (Postgres arrays are 1-based), the same order
+      // getSourcePage uses. An asset with neither an image nor a description
+      // is dropped -- about half the table is decorative rules and logos the
+      // extractor saw and the describer skipped, and a figure card with
+      // nothing in it is noise.
+      `SELECT a.id::text AS id, p.id::text AS page_id, p.page_index,
+              p.printed_page_label, a.code, a.caption,
+              a.vlm_description, a.vlm_model, a.image_key,
+              a.bbox::float8[] AS bbox
+         FROM source_page p
+         JOIN source_asset a ON a.page_id = p.id
+        WHERE EXISTS (SELECT 1 FROM citation c
+                       WHERE c.knowledge_item_id = $1
+                         AND c.document_id = p.document_id
+                         AND c.page_index = p.page_index)
+          AND (a.image_key IS NOT NULL OR a.vlm_description IS NOT NULL)
+        ORDER BY p.page_index, a.bbox[2] NULLS LAST, a.bbox[1] NULLS LAST, a.id`,
+      [id],
+    );
+
+    const sectionPath = await client.query<{ code: string | null; title: string | null }>(
+      // parent_id, not the ltree path. path is built from slugged titles, not
+      // ids, and 37 (document, path) pairs in the corpus are shared by two
+      // different nodes -- an ancestor lookup by path prefix would pick up
+      // the wrong sibling's parent. parent_id is unambiguous. The depth cap
+      // only exists so a cycle written by a bad ingest ends the query rather
+      // than the request.
+      `WITH RECURSIVE up AS (
+         SELECT n.id, n.parent_id, n.code, n.title, 0 AS depth
+           FROM knowledge_item ki
+           JOIN doc_node n ON n.id = ki.node_id
+          WHERE ki.id = $1
+         UNION ALL
+         SELECT n.id, n.parent_id, n.code, n.title, up.depth + 1
+           FROM doc_node n
+           JOIN up ON n.id = up.parent_id
+          WHERE up.depth < 32
+       )
+       SELECT code, title FROM up ORDER BY depth DESC`,
+      [id],
+    );
+
     return {
       ...row,
       payload,
       citations: citations.rows,
       terms: terms.rows,
       scopes,
+      figures: figures.rows,
+      section_path: sectionPath.rows,
     } as ItemDetail;
+  });
+}
+
+export type MatchedPassage = {
+  snippet: string;
+  /** The source_page row, so the passage can link to its page view. Null
+   *  when the chunk's page was never rendered into source_page. */
+  page_id: string | null;
+  page_index: number | null;
+  printed_page_label: string | null;
+};
+
+/** The passage of one item that best matches a search, for the item page to
+ *  open on when it is reached from a result.
+ *
+ *  Ranked the way listKnowledgeItems ranks, restricted to this item's chunks:
+ *  websearch tsquery, then OR-of-lexemes, then ILIKE as the lexical leg; the
+ *  query embedding as the vector leg; fused by RRF k = 60 with ties going to
+ *  the lexical hit. If it ranked any other way, the passage highlighted here
+ *  could disagree with the snippet on the card the reader just clicked.
+ *
+ *  Reads v_retrievable_chunk, so a rejected item has no passage -- consistent
+ *  with search, which would never have linked to it with a query.
+ */
+export async function getMatchedPassage(
+  accountId: string,
+  itemId: string,
+  q: string,
+): Promise<MatchedPassage | null> {
+  const query = q.trim();
+  if (!query) return null;
+  // Outside the transaction, for the same reason as listKnowledgeItems: a
+  // cold model load should not hold a connection checked out.
+  let queryVector: string | null = null;
+  try {
+    queryVector = toVectorLiteral(await embedQuery(query));
+  } catch (err) {
+    console.error("getMatchedPassage: embedding failed, matching by keyword only", err);
+  }
+  return withAccount(accountId, async (client) => {
+    const { rows } = await client.query<MatchedPassage>(
+      `
+      WITH base AS (
+        SELECT c.chunk_id, c.tsv, c.embedding, c.text, c.document_id, c.page_from
+          FROM v_retrievable_chunk c
+         WHERE c.knowledge_item_id = $1
+      ),
+      ws AS (SELECT websearch_to_tsquery('english', $2) AS tsq),
+      or_query AS (
+        SELECT NULLIF(string_agg(lexeme, ' | '), '')::tsquery AS tsq
+          FROM unnest(to_tsvector('english', $2)) AS lexeme
+      ),
+      fts AS (
+        SELECT b.chunk_id, ts_rank(b.tsv, w.tsq) AS rank
+          FROM base b CROSS JOIN ws w
+         WHERE b.tsv @@ w.tsq
+      ),
+      fts_or AS (
+        SELECT b.chunk_id, ts_rank(b.tsv, o.tsq) AS rank
+          FROM base b CROSS JOIN or_query o
+         WHERE NOT EXISTS (SELECT 1 FROM fts)
+           AND o.tsq IS NOT NULL AND b.tsv @@ o.tsq
+      ),
+      literal AS (
+        SELECT b.chunk_id, 0.0::float4 AS rank
+          FROM base b
+         WHERE NOT EXISTS (SELECT 1 FROM fts)
+           AND NOT EXISTS (SELECT 1 FROM fts_or)
+           AND b.text ILIKE $3
+      ),
+      lexical_ranked AS (
+        SELECT chunk_id, row_number() OVER (ORDER BY rank DESC, chunk_id) AS rnk,
+               true AS lexical
+          FROM (SELECT * FROM fts UNION ALL SELECT * FROM fts_or
+                UNION ALL SELECT * FROM literal) l
+      ),
+      vector_ranked AS (
+        SELECT chunk_id, row_number() OVER (ORDER BY dist, chunk_id) AS rnk,
+               false AS lexical
+          FROM (SELECT b.chunk_id, b.embedding <=> $4::vector AS dist
+                  FROM base b
+                 WHERE $4::vector IS NOT NULL AND b.embedding IS NOT NULL) v
+      ),
+      fused AS (
+        SELECT chunk_id, sum(1.0 / (60 + rnk))::float8 AS rank,
+               bool_or(lexical) AS lexical
+          FROM (SELECT * FROM lexical_ranked UNION ALL SELECT * FROM vector_ranked) r
+         GROUP BY chunk_id
+      ),
+      -- An item whose chunks match neither leg still has a passage: its first
+      -- chunk. The reader arrived from a search result, so something on this
+      -- item matched -- most likely its title, which is not chunk text -- and
+      -- an unhighlighted opening beats no passage at all.
+      best AS (
+        SELECT b.*
+          FROM base b
+          LEFT JOIN fused f USING (chunk_id)
+         ORDER BY f.rank DESC NULLS LAST, f.lexical DESC NULLS LAST,
+                  b.page_from NULLS LAST, b.chunk_id
+         LIMIT 1
+      )
+      SELECT
+        -- Highlight with the tsquery that actually matched. When the AND form
+        -- found nothing and the OR form ranked this chunk, highlighting with
+        -- the AND form would mark nothing. Same StartSel/StopSel markers as
+        -- the browse snippet, split in the page rather than rendered as HTML.
+        ts_headline('english', bt.text,
+                    CASE WHEN bt.tsv @@ w.tsq THEN w.tsq
+                         WHEN o.tsq IS NOT NULL THEN o.tsq
+                         ELSE w.tsq END,
+                    'MaxFragments=2,MaxWords=40,MinWords=15,StartSel=[[,StopSel=]]')
+          AS snippet,
+        sp.id::text AS page_id,
+        bt.page_from AS page_index,
+        sp.printed_page_label
+        FROM best bt
+        CROSS JOIN ws w
+        CROSS JOIN or_query o
+        LEFT JOIN source_page sp
+               ON sp.document_id = bt.document_id AND sp.page_index = bt.page_from
+      `,
+      [itemId, query, `%${query}%`, queryVector],
+    );
+    return rows[0] ?? null;
   });
 }
 

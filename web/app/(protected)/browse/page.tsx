@@ -20,6 +20,7 @@ import { Mono, CiteRef } from "@/components/mono";
 import { Button, DataLabel, EmptyState } from "@/components/ui";
 import { StatusFlag } from "@/components/draft-wrapper";
 import { GeneratedFlag } from "@/components/generated-mark";
+import { Highlighted } from "@/components/highlighted";
 
 export const dynamic = "force-dynamic";
 
@@ -211,7 +212,7 @@ export default async function BrowsePage({
           <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "flex", flexDirection: "column", gap: "var(--s-3)" }}>
             {items.map((item) => (
               <li key={item.id}>
-                <Link href={resultHref(item, withFilters({}))} className="card card-link" style={{ padding: "var(--s-4)" }}>
+                <Link href={resultHref(item, withFilters({}), filters.q)} className="card card-link" style={{ padding: "var(--s-4)" }}>
                   <div style={{ display: "flex", gap: "var(--s-2)", alignItems: "center", marginBottom: "var(--s-2)" }}>
                     <DataLabel>{item.item_type.replace(/_/g, " ")}</DataLabel>
                     <StatusFlag status={item.content_status} />
@@ -284,10 +285,15 @@ const HEADLINE: Record<ResultKind, string> = {
 
 /** Where a result goes. Items have their own page; page text and figures live
  *  on the page they came from, and a figure additionally names itself so that
- *  view can point at it. */
-function resultHref(item: BrowseItem, ret: string): string {
+ *  view can point at it.
+ *
+ *  An item also carries the search, so its page can open on the passage that
+ *  matched rather than leaving the reader to find it again. `ret` already
+ *  holds the query, but only as the way back -- the item page does not parse
+ *  someone else's URL to learn what was searched for. */
+function resultHref(item: BrowseItem, ret: string, q: string | undefined): string {
   const back = backParams("browse", ret);
-  if (item.kind === "item" || !item.page_id) return href(`/item/${item.id}`, back);
+  if (item.kind === "item" || !item.page_id) return href(`/item/${item.id}`, { ...back, q });
   return href(`/page/${item.page_id}`, { ...back, asset: item.asset_id ?? undefined });
 }
 
@@ -297,24 +303,6 @@ function toOptions(terms: FacetOptions["topics"]) {
   // barely tagged at all, so a term with no items is dropped rather than shown
   // as a filter that silently empties the page.
   return terms.filter((t) => t.n > 0).map((t) => ({ value: t.id, label: t.label, n: t.n }));
-}
-
-/** ts_headline marks matches with [[…]]; render them as <mark> without ever
- *  putting corpus text through dangerouslySetInnerHTML. */
-function Highlighted({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(/\[\[|\]\]/).map((part, i) =>
-        i % 2 === 1 ? (
-          <mark key={i} style={{ background: "var(--accent-surface)", color: "var(--text)" }}>
-            {part}
-          </mark>
-        ) : (
-          <span key={i}>{part}</span>
-        ),
-      )}
-    </>
-  );
 }
 
 function FacetSelect({
