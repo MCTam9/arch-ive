@@ -10,6 +10,7 @@ becoming publicly fetchable.
 |---|---|
 | `tools/upload_page_images.py` | page renders → the private R2 bucket (`--verify` checks the database's keys against it) |
 | `web/scripts/build_fonts.py` | display face OTF → WOFF2 for the deployment |
+| `web/scripts/fetch_model.mjs` | query-embedding model (bge-small, fp16 ONNX, 64 MB) → `web/models/`, pinned and hash-checked; runs automatically before `dev`, `build` and `test` |
 | `web/.vercelignore` | what must never reach a public URL |
 | `tools/set_document_titles.py` | human labels for the 14 documents |
 | `tools/manage_allowlist.py` | who may sign in (see `workflows/provision_database.md`) |
@@ -192,6 +193,15 @@ readable here too, rather than only being discovered when CI goes red.
 `npm test` needs `arch_test`; it refuses to start against any other database
 (`web/tests/setup.ts`), for the reason recorded in `tests/conftest.py`.
 `npm run test:unit` is the subset that needs no Postgres at all.
+
+Search on `/browse` embeds the query in the function (`web/lib/embed.ts`), so
+the build has to bundle the model and onnxruntime-node's linux x64 binary.
+Neither is visible to file tracing; both are listed in `web/next.config.ts`'s
+`outputFileTracingIncludes`. If they go missing, the build still passes and
+search quietly drops to keyword-only — the one visible sign is the results
+header reading **"by keyword only"** instead of "by relevance". After a deploy
+that touches dependencies or `next.config.ts`, search for something loose
+(e.g. "classroom daylight") and check that header.
 
 The GitHub repo is connected to the Vercel project (production branch `main`,
 **Root Directory `web`** — the repo root has no `package.json`, so a

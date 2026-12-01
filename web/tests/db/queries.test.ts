@@ -474,6 +474,17 @@ describe("ranked search across the three kinds", () => {
     expect(kindCounts).toEqual({ item: 2 });
   });
 
+  test("does not claim a semantic ranking when nothing in scope is embedded", async () => {
+    // This fixture's chunks have no embeddings. The model loads and the query
+    // is embedded, but the vector leg finds nothing -- the case of a database
+    // whose embeddings were never synced, which once read "by relevance".
+    const { semantic } = await listKnowledgeItems(TEST_ACCOUNT_ID, {
+      documentSlug: slug,
+      q: TOKEN,
+    });
+    expect(semantic).toBe(false);
+  });
+
   test("an unfiltered search still reaches this document", async () => {
     // No documentSlug: the ranked path's WHERE is empty now that the
     // page-text floor lives in the view, and a bare `WHERE` is a syntax
