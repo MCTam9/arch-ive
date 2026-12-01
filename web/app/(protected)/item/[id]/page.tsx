@@ -5,10 +5,20 @@ import { requireSession } from "@/lib/session";
 import { getKnowledgeItem, getMatchedPassage, type ItemDetail, type ItemFigure } from "@/lib/queries";
 import { BACK_FROM, backLink, backParams, browseHref, href, type BackFrom } from "@/lib/links";
 import { first, type RawSearchParams } from "@/lib/params";
-import { cleanSectionTitle, dehyphenate, toBlocks, type TextBlock } from "@/lib/clean-text";
+import {
+  captionTitle,
+  cleanSectionTitle,
+  firstSentence,
+  isCaptionLabel,
+  proseOnly,
+  toBlocks,
+  type TextBlock,
+} from "@/lib/clean-text";
+import { trustworthyPath } from "@/lib/section-path";
+import { worthShowing } from "@/lib/passage";
 import { Mono, CiteRef } from "@/components/mono";
 import { DraftWrapper, StatusFlag } from "@/components/draft-wrapper";
-import { GeneratedBlock, GeneratedFlag } from "@/components/generated-mark";
+import { GeneratedFlag } from "@/components/generated-mark";
 import { Highlighted } from "@/components/highlighted";
 import { LevelBadge } from "@/components/level-badge";
 import { PageScan } from "@/components/page-scan";
@@ -61,7 +71,7 @@ export default async function ItemPage({
   const pageHref = (pageId: string, asset?: string) => href(`/page/${pageId}`, { ...trail, asset });
 
   const docLabel = item.document_title ?? item.document_slug;
-  const sections = item.section_path
+  const sections = trustworthyPath(item.section_path)
     .map((s) => ({ code: s.code?.trim() || null, title: cleanSectionTitle(s.code, s.title) }))
     .filter((s) => s.code || s.title);
 
@@ -70,13 +80,14 @@ export default async function ItemPage({
   // type's statement is the whole text.
   const bodyMd = item.payload?.body_md;
   const mainText = item.item_type === "guidance" && typeof bodyMd === "string" && bodyMd.trim() ? bodyMd : item.statement;
-  const blocks = mainText ? toBlocks(mainText) : [];
+  const allBlocks = mainText ? toBlocks(mainText) : [];
+  // Captions point at drawings; in the prose they point at nothing the reader
+  // can see there. They move to the Figures section, named as what the text
+  // refers to.
+  const captions = allBlocks.flatMap((b) => (b.kind === "label" && isCaptionLabel(b.text) ? [captionTitle(b.text)] : []));
+  const blocks = allBlocks.filter((b) => !(b.kind === "label" && isCaptionLabel(b.text)));
 
-  // The search can match only the title, which is not chunk text, and then
-  // the passage comes back unmarked. An unhighlighted excerpt under "matches
-  // your search" would be a claim the page cannot back, so it is shown only
-  // when something in it is actually marked.
-  const matched = passage && passage.snippet.includes("[[") ? passage : null;
+  const matched = passage && worthShowing(passage.snippet, q, item.title, mainText) ? passage : null;
 
   const reference = citationText(item, sections);
 
@@ -130,7 +141,7 @@ export default async function ItemPage({
             <StatusFlag status={item.content_status} />
           </div>
           <p className="font-body" style={{ margin: 0, fontSize: "var(--fs-sm)" }}>
-            <Highlighted text={dehyphenate(matched.snippet).replace(/\s+/g, " ").trim()} />
+            <Highlighted text={proseOnly(matched.snippet)} />
           </p>
           {matched.page_index != null && (
             <p style={{ margin: "var(--s-2) 0 0" }}>
@@ -169,9 +180,29 @@ export default async function ItemPage({
         <KeyFacts itemType={item.item_type} payload={item.payload} />
       )}
 
-      {item.figures.length > 0 && (
+      {(item.figures.length > 0 || captions.length > 0) && (
         <Section title="Figures">
-          <ul
+          {captions.length > 0 && (
+            <p className="font-body text-muted" style={{ margin: "0 0 var(--s-3)", fontSize: "var(--fs-sm)" }}>
+              The text refers to {captions.length === 1 ? "" : "these: "}
+              {captions.map((c, i) => (
+                <Fragment key={i}>
+                  {i > 0 && "; "}
+                  <span style={{ color: "var(--text)" }}>{c}</span>
+                </Fragment>
+              ))}
+              {item.figures.length === 0 ? ". It was not extracted as an image; see the source page." : "."}
+            </p>
+          )}
+          {/* Said once for the grid, not under every picture: the same
+              sentence three times is the part of a card people learn to skip,
+              and then they skip the flag too. */}
+          {item.figures.some((f) => f.vlm_description && f.vlm_model) && (
+            <p className="font-body text-muted" style={{ margin: "0 0 var(--s-3)", fontSize: "var(--fs-micro)" }}>
+              Descriptions are written by a model from each image, not taken from the document.
+            </p>
+          )}
+          {item.figures.length > 0 && <ul
             style={{
               listStyle: "none",
               margin: 0,
@@ -190,7 +221,7 @@ export default async function ItemPage({
                 <FigureCard figure={f} documentLabel={docLabel} href={pageHref(f.page_id, f.id)} />
               </li>
             ))}
-          </ul>
+          </ul>}
         </Section>
       )}
 
@@ -355,7 +386,10 @@ function citationText(item: ItemDetail, sections: { code: string | null; title: 
  *  they stop reading as part of a sentence. */
 function TextBlocks({ blocks }: { blocks: TextBlock[] }) {
   return (
-    <div className="font-body" style={{ fontSize: "var(--fs-body)", maxWidth: "68ch" }}>
+    // Proportional face and a shorter measure: this is the one block on the
+    // site that is read line by line rather than scanned. Labels inside keep
+    // their own mono DataLabel style.
+    <div className="font-prose" style={{ fontSize: "var(--fs-body)", maxWidth: "66ch" }}>
       {blocks.map((b, i) => {
         if (b.kind === "label") {
           return (
@@ -417,28 +451,38 @@ function FigureCard({ figure: f, documentLabel, href: link }: { figure: ItemFigu
         />
       )}
       <figcaption style={{ display: "flex", flexDirection: "column", gap: "var(--s-2)" }}>
-        {description &&
-          (f.image_key ? (
-            <GeneratedBlock model={f.vlm_model}>
-              <p className="font-body" style={{ margin: 0, fontSize: "var(--fs-sm)" }}>
-                {description}
-              </p>
-            </GeneratedBlock>
-          ) : (
-            // No crop to show, so GeneratedBlock's "from the image above"
-            // would point at nothing. The flag alone still says who wrote it.
-            <div>
-              <GeneratedFlag model={f.vlm_model} />
-              <p className="font-body" style={{ margin: "var(--s-2) 0 0", fontSize: "var(--fs-sm)" }}>
-                {description}
-              </p>
-            </div>
-          ))}
+        {/* The flag on every card, the explanation once above the grid. The
+            description opens with what the picture is; the remaining
+            sentences are detail that used to outweigh the guidance itself,
+            so they fold. */}
+        {description && <Description text={description} model={f.vlm_model} />}
         <Link href={link} className="font-mono link" style={{ fontSize: "var(--fs-sm)" }}>
           {page || "open page"}
         </Link>
       </figcaption>
     </figure>
+  );
+}
+
+function Description({ text, model }: { text: string; model: string | null }) {
+  const { first, rest } = firstSentence(text);
+  return (
+    <div>
+      <GeneratedFlag model={model} />
+      <p className="font-body" style={{ margin: "var(--s-2) 0 0", fontSize: "var(--fs-sm)" }}>
+        {first}
+      </p>
+      {rest && (
+        <details style={{ marginTop: "var(--s-1)" }}>
+          <summary className="font-mono link" style={{ fontSize: "var(--fs-micro)", cursor: "pointer" }}>
+            more
+          </summary>
+          <p className="font-body text-muted" style={{ margin: "var(--s-1) 0 0", fontSize: "var(--fs-sm)" }}>
+            {rest}
+          </p>
+        </details>
+      )}
+    </div>
   );
 }
 

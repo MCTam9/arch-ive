@@ -137,6 +137,9 @@
     'SFMono-Regular', Menlo, Consolas, monospace;
   --font-body: var(--font-jetbrains-mono), var(--font-geist-mono), ui-monospace,
     'SFMono-Regular', Menlo, Consolas, monospace;
+  /* Long-form source text only -- paragraphs a reader reads rather than
+     scans. Everything else stays on --font-body. */
+  --font-prose: var(--font-plex-sans), system-ui, -apple-system, 'Segoe UI', sans-serif;
 
   /* ---- spacing — 4px grid ---- */
   --s-1: 4px;

@@ -310,3 +310,50 @@ export function cleanSectionTitle(code: string | null, title: string | null): st
   if (c) t = t.replace(new RegExp(`^${escapeRegExp(c)}[.:)]?(?:\\s+|$)`), "").trim();
   return t || null;
 }
+
+/** A label that is a figure or table caption ("FIGURE 13.3.7.1 WATER FEATURE
+ *  OBJECTIVES WF-02 …") rather than a running header. In the body text a
+ *  caption points at a drawing the reader cannot see there, and its trailing
+ *  code list (WF-01 … WF-07) is the drawing's legend, meaningless without it.
+ *  The page lifts captions out of the prose and lists them with the figures. */
+export function isCaptionLabel(label: string): boolean {
+  return CAPTION_START.test(label.trim().split(/\s+/)[0] ?? "");
+}
+
+/** A caption fit to read: the legend codes after the title dropped, and the
+ *  shouting turned down ("Figure 13.3.7.1 Water feature objectives"). The
+ *  number keeps its case and digits; only words are lowered. */
+export function captionTitle(label: string): string {
+  const kept: string[] = [];
+  for (const tok of label.trim().split(/\s+/)) {
+    // A legend code: letters, a hyphen, digits. Everything from the first one
+    // on is the drawing's key, not its title.
+    if (kept.length > 1 && /^[A-Z]{1,5}-?\d+[A-Z]?$/.test(tok)) break;
+    kept.push(tok);
+  }
+  return kept
+    .map((t, i) => (/\d/.test(t) ? t : i === 0 ? t[0] + t.slice(1).toLowerCase() : t.toLowerCase()))
+    .join(" ");
+}
+
+/** Prose only, labels removed, in one line -- for an excerpt that must not
+ *  read a running header ("LANDSCAPE") as the first word of a sentence. */
+export function proseOnly(raw: string): string {
+  return toBlocks(raw)
+    .flatMap((b) => (b.kind === "paragraph" ? [b.text] : b.kind === "list" ? [b.items.join("; ")] : []))
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** The first sentence, or the whole text when there is no sentence break. A
+ *  figure description opens with what the picture is ("Photograph of a
+ *  narrow water rill…"); the rest is detail for whoever wants it. */
+export function firstSentence(text: string): { first: string; rest: string } {
+  const t = text.replace(/\s+/g, " ").trim();
+  for (const m of t.matchAll(SENTENCE_END)) {
+    const end = m.index + m[0].length;
+    return { first: t.slice(0, end), rest: t.slice(end).trim() };
+  }
+  return { first: t, rest: "" };
+}
