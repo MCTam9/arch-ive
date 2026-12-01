@@ -159,10 +159,11 @@ export type BrowseResults = {
    *  guess. */
   suppressed: number;
   kindCounts: Partial<Record<ResultKind, number>>;
-  /** Whether the ranking had its vector leg. False when there was no query,
-   *  or when the embedding model could not load and the search fell back to
-   *  keywords alone -- which the page says, rather than leaving the reader to
-   *  wonder why a loosely-worded question found nothing. */
+  /** Whether the vector leg contributed any results. False when there was no
+   *  query, when the embedding model could not load, or when nothing in scope
+   *  has an embedding -- in each case the ranking was keywords alone, and the
+   *  page says so rather than leaving the reader to wonder why a
+   *  loosely-worded question found nothing. */
   semantic: boolean;
 };
 
@@ -589,6 +590,11 @@ export async function listKnowledgeItems(
              coalesce(ki.page_index, sp.page_index) AS page_index,
              coalesce(ki.printed_page_label, sp.printed_page_label) AS printed_page_label,
              pg.score, pg.total, sup.n AS suppressed, kc.counts AS kind_counts,
+             -- Whether the vector leg found anything at all. A query vector
+             -- is not enough: against a database whose chunk.embedding is
+             -- empty the leg returns nothing, and the header must not then
+             -- claim the ranking used meaning.
+             (SELECT count(*) FROM vector_ranked)::int AS vector_hits,
              -- StartSel/StopSel are plain markers, split in the page. Returning
              -- HTML here would mean dangerouslySetInnerHTML on corpus text.
              ts_headline('english', pg.best_text,
@@ -623,7 +629,7 @@ export async function listKnowledgeItems(
       total: rows[0]?.total ?? 0,
       suppressed: rows[0]?.suppressed ?? 0,
       kindCounts: rows[0]?.kind_counts ?? {},
-      semantic: queryVector !== null,
+      semantic: (rows[0]?.vector_hits ?? 0) > 0,
     };
   });
 }
