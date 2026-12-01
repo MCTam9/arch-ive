@@ -37,6 +37,9 @@ yarn-error.log*
 # vercel
 .vercel
 
+# query-embedding model, fetched by scripts/fetch_model.mjs (64 MB)
+/models/
+
 # typescript
 *.tsbuildinfo
 next-env.d.ts

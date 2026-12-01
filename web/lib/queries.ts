@@ -5,6 +5,7 @@
 // request, to tolerate a `requirement.scope` column that never landed.
 import type { PoolClient } from "pg";
 import { withAccount } from "./db";
+import { embedQuery, toVectorLiteral } from "./embed";
 
 // item_type is a fixed Postgres enum (db/schema.sql) — safe to hardcode, and
 // cheaper than round-tripping pg_enum on every facet-option request.
@@ -158,6 +159,11 @@ export type BrowseResults = {
    *  guess. */
   suppressed: number;
   kindCounts: Partial<Record<ResultKind, number>>;
+  /** Whether the ranking had its vector leg. False when there was no query,
+   *  or when the embedding model could not load and the search fell back to
+   *  keywords alone -- which the page says, rather than leaving the reader to
+   *  wonder why a loosely-worded question found nothing. */
+  semantic: boolean;
 };
 
 export type PageAsset = {
@@ -290,11 +296,15 @@ export const BROWSE_PAGE_SIZE = 25;
  *    3. ILIKE, which is the only leg that finds a code fragment or a prefix
  *       that no tsquery will lex.
  *
- *  What this is not: `tools/search.py` fuses a pgvector leg by RRF, and that
- *  is what lets it answer loosely-worded questions. A query vector has to come
- *  from the same local bge-small model, which cannot run in a Vercel function,
- *  so the web path is lexical only and the hybrid path stays with the MCP
- *  server.
+ *  Those three legs together are the lexical leg. Beside it runs a vector
+ *  leg: the query embedded by lib/embed.ts with the same bge-small model that
+ *  embedded the corpus, nearest 200 chunks by cosine. The two are fused per
+ *  chunk by reciprocal rank fusion, k = 60, as `tools/search.py` does -- that
+ *  is what lets a loosely-worded question find a passage that shares none of
+ *  its words. If the model cannot load, the vector leg is skipped, the result
+ *  says `semantic: false`, and the page labels the ranking keyword-only.
+ *  RRF keeps the lexical leg's own order among lexical-only results, so the
+ *  fusion never reorders two keyword matches that the vector leg missed.
  *
  *  A search reaches all three kinds of chunk: the 771 derived from knowledge
  *  items, the 398 derived from pages no item was extracted from, and the 784
@@ -320,6 +330,16 @@ export async function listKnowledgeItems(
 ): Promise<BrowseResults> {
   const limit = Math.min(opts.limit ?? BROWSE_PAGE_SIZE, 100);
   const offset = Math.max(opts.offset ?? 0, 0);
+  // Outside the transaction: the first call in an instance loads the model,
+  // and a connection should not sit checked out while it does.
+  let queryVector: string | null = null;
+  if (filters.q) {
+    try {
+      queryVector = toVectorLiteral(await embedQuery(filters.q));
+    } catch (err) {
+      console.error("listKnowledgeItems: embedding failed, searching by keyword only", err);
+    }
+  }
   return withAccount(accountId, async (client) => {
     const conditions: string[] = [];
     const params: unknown[] = [];
@@ -392,7 +412,13 @@ export async function listKnowledgeItems(
         params,
       );
       const total = rows[0]?.total ?? 0;
-      return { items: rows as BrowseItem[], total, suppressed: 0, kindCounts: { item: total } };
+      return {
+        items: rows as BrowseItem[],
+        total,
+        suppressed: 0,
+        kindCounts: { item: total },
+        semantic: false,
+      };
     }
 
     // The document predicate has to apply inside the ranking legs, not after
@@ -402,6 +428,8 @@ export async function listKnowledgeItems(
     const q = `$${params.length}`;
     params.push(`%${filters.q}%`);
     const like = `$${params.length}`;
+    params.push(queryVector);
+    const vec = `$${params.length}::vector`;
     params.push(limit, offset);
     const limitP = `$${params.length - 1}`;
     const offsetP = `$${params.length}`;
@@ -417,7 +445,7 @@ export async function listKnowledgeItems(
     const { rows } = await client.query(
       `
       WITH base AS (
-        SELECT c.chunk_id, c.tsv, c.text, c.document_id, c.page_from,
+        SELECT c.chunk_id, c.tsv, c.embedding, c.text, c.document_id, c.page_from,
                c.knowledge_item_id AS item_id, c.asset_id,
                -- What counts as one result. An item groups all of its chunks;
                -- a figure is its own; a page groups the windows it was split
@@ -466,14 +494,51 @@ export async function listKnowledgeItems(
            AND NOT EXISTS (SELECT 1 FROM fts_or)
            AND b.text ILIKE ${like}
       ),
+      lexical AS (
+        SELECT chunk_id, rank FROM fts
+        UNION ALL SELECT chunk_id, rank FROM fts_or
+        UNION ALL SELECT chunk_id, rank FROM literal
+      ),
+      lexical_ranked AS (
+        SELECT chunk_id, row_number() OVER (ORDER BY rank DESC, chunk_id) AS rnk,
+               true AS lexical
+          FROM lexical
+      ),
+      -- Nearest 200 by cosine distance, the same cut tools/search.py makes.
+      -- A scan of the base set rather than the HNSW index: the base set is a
+      -- filtered view, and at a few thousand chunks the scan is cheap. A NULL
+      -- vector (the model did not load) leaves this leg empty and the search
+      -- purely lexical.
+      vector_ranked AS (
+        SELECT chunk_id, row_number() OVER (ORDER BY dist, chunk_id) AS rnk,
+               false AS lexical
+          FROM (SELECT b.chunk_id, b.embedding <=> ${vec} AS dist
+                  FROM base b
+                 WHERE ${vec} IS NOT NULL AND b.embedding IS NOT NULL
+                 ORDER BY dist, b.chunk_id
+                 LIMIT 200) v
+      ),
+      -- Reciprocal rank fusion, k = 60. float8 so pg hands back a number,
+      -- not the string it uses for numeric. RRF scores tie by construction:
+      -- the best keyword match and the nearest vector both score 1/61 when
+      -- each is found by one leg only. \`lexical\` breaks that tie toward the
+      -- chunk that contains the words asked for, which is the one a reader
+      -- typing an exact term means.
+      fused AS (
+        SELECT chunk_id, sum(1.0 / (60 + rnk))::float8 AS rank,
+               bool_or(lexical) AS lexical
+          FROM (SELECT * FROM lexical_ranked UNION ALL SELECT * FROM vector_ranked) r
+         GROUP BY chunk_id
+      ),
       hits AS (
-        SELECT * FROM fts UNION ALL SELECT * FROM fts_or UNION ALL SELECT * FROM literal
+        SELECT b.*, f.rank, f.lexical FROM base b JOIN fused f USING (chunk_id)
       ),
       -- One row per result, scored by its best chunk. max(), not sum(): summing
       -- would rank a long item above a precise one for being long.
       per_result AS (
         SELECT result_id, item_id, asset_id, kind, document_id, ok,
                max(rank) AS score,
+               bool_or(lexical) AS lexical,
                -- Aggregates, never GROUP BY keys. Chunk-level status varies
                -- within one item -- a figure description sitting on a WIP page
                -- is a placeholder, the item text beside it is not -- and
@@ -498,7 +563,7 @@ export async function listKnowledgeItems(
         SELECT p.*, count(*) OVER ()::int AS total
           FROM per_result p
          WHERE p.ok
-         ORDER BY p.score DESC, p.result_id
+         ORDER BY p.score DESC, p.lexical DESC, p.result_id
          LIMIT ${limitP} OFFSET ${offsetP}
       )
       SELECT pg.result_id AS id,
@@ -549,7 +614,7 @@ export async function listKnowledgeItems(
         LEFT JOIN source_asset a ON a.id = pg.asset_id
         LEFT JOIN source_page sp
                ON sp.document_id = pg.document_id AND sp.page_index = pg.page_from
-       ORDER BY pg.score DESC, pg.result_id
+       ORDER BY pg.score DESC, pg.lexical DESC, pg.result_id
       `,
       params,
     );
@@ -558,6 +623,7 @@ export async function listKnowledgeItems(
       total: rows[0]?.total ?? 0,
       suppressed: rows[0]?.suppressed ?? 0,
       kindCounts: rows[0]?.kind_counts ?? {},
+      semantic: queryVector !== null,
     };
   });
 }

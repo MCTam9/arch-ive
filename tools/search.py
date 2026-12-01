@@ -6,9 +6,13 @@ point at is not useful in this corpus.
 What is retrievable at all -- rejected items excluded, the page-text floor,
 what counts as placeholder -- is not decided here. It is stated once in
 db/schema.sql and read by this module, tools/mcp_server.py and
-web/lib/queries.ts alike. Ranking is not shared and deliberately so: the vector
-leg needs pgvector and a local embedding model, neither of which can run in a
-Vercel function, so the web keeps its own lexical fallback.
+web/lib/queries.ts alike. The ranking is written twice, here and in SQL there:
+the web embeds its query with the ONNX export of the same model
+(web/lib/embed.ts) and fuses the same two legs by the same RRF, k = 60. They
+differ in the lexical leg -- the web falls back to OR-of-lexemes and ILIKE
+when the tsquery finds nothing -- and in tie-breaking, where the web prefers
+the chunk that contains the words. If MODEL_NAME changes in
+tools/embed_chunks.py, the web's model must change with it.
 """
 from __future__ import annotations
 

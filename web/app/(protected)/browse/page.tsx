@@ -36,7 +36,7 @@ export default async function BrowsePage({
   const offset = parseOffset(raw.offset);
   const filters = parseBrowseFilters(raw);
 
-  const [facets, { items, total, suppressed, kindCounts }] = await Promise.all([
+  const [facets, { items, total, suppressed, kindCounts, semantic }] = await Promise.all([
     getFacetOptions(session.accountId),
     listKnowledgeItems(session.accountId, filters, { offset }),
   ]);
@@ -135,7 +135,11 @@ export default async function BrowsePage({
           <Mono className="text-muted" style={{ fontSize: "var(--fs-sm)" }}>
             {total === 0
               ? "no results"
-              : `${from}–${to} of ${total} · ${ranked ? "by relevance" : "document order"}`}
+              : `${from}–${to} of ${total} · ${
+                  // "keyword only" when the embedding model failed to load:
+                  // a loose question then finds less, and the page says why.
+                  !ranked ? "document order" : semantic ? "by relevance" : "by keyword only"
+                }`}
             {/* A search reaches three kinds of thing, and the mix is the most
                 useful single fact about a result set — "6 figures" says the
                 answer may be a drawing rather than a sentence. */}
