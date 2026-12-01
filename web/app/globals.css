@@ -100,6 +100,13 @@ textarea {
   font-family: var(--font-body);
 }
 
+/* .font-prose is for running paragraphs of source text -- the guidance itself
+   on the item page. Not for labels, data or UI, which keep the mono faces. */
+.font-prose {
+  font-family: var(--font-prose);
+  line-height: 1.6;
+}
+
 /* Chrome surfaces -- the filter rail and anything else that is furniture
    rather than a record. Controls inside inherit the dark treatment, because a
    default-surface <select> dropped on black is the usual way this breaks. */

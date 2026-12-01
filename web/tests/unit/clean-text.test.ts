@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { cleanSectionTitle, dehyphenate, lead, toBlocks, type TextBlock } from "@/lib/clean-text";
+import {
+  captionTitle,
+  cleanSectionTitle,
+  dehyphenate,
+  firstSentence,
+  isCaptionLabel,
+  lead,
+  proseOnly,
+  toBlocks,
+  type TextBlock,
+} from "@/lib/clean-text";
 
 // Verbatim start of a real guidance item: every artifact the module exists for
 // in one paragraph.
@@ -280,5 +290,49 @@ describe("cleanSectionTitle", () => {
   it("treats the code as literal text, not a pattern", () => {
     // "." in a regex would match any character and strip "1x2".
     expect(cleanSectionTitle("1.2", "1x2 Courtyards")).toBe("1x2 Courtyards");
+  });
+});
+
+describe("captions", () => {
+  const CAPTION = "FIGURE 13.3.7.1 WATER FEATURE OBJECTIVES WF-02 WF-05 WF-07 WF-03 WF-06 WF-01 WF-04";
+
+  it("tells a caption from a running header", () => {
+    expect(isCaptionLabel(CAPTION)).toBe(true);
+    expect(isCaptionLabel("TABLE 3.4 SOLUTION MATRIX")).toBe(true);
+    expect(isCaptionLabel("PLANTING + WATER USAGE WATER FEATURES")).toBe(false);
+  });
+
+  it("drops the legend codes and turns the shouting down", () => {
+    expect(captionTitle(CAPTION)).toBe("Figure 13.3.7.1 water feature objectives");
+  });
+
+  it("the real example yields exactly one caption", () => {
+    const labels = toBlocks(WATER).flatMap((b) => (b.kind === "label" ? [b.text] : []));
+    expect(labels.filter(isCaptionLabel)).toHaveLength(1);
+  });
+});
+
+describe("proseOnly", () => {
+  it("drops labels so a header never opens a sentence", () => {
+    const p = proseOnly(WATER);
+    expect(p.startsWith("Water plays a vital role historically")).toBe(true);
+    expect(p).not.toMatch(/LANDSCAPE|FIGURE|WF-0/);
+  });
+});
+
+describe("firstSentence", () => {
+  it("splits at the first sentence end", () => {
+    expect(firstSentence("Photograph of a rill. It runs downhill.")).toEqual({
+      first: "Photograph of a rill.",
+      rest: "It runs downhill.",
+    });
+  });
+
+  it("does not split at an abbreviation", () => {
+    expect(firstSentence("A fountain, e.g. a tiered one, in a plaza.").rest).toBe("");
+  });
+
+  it("returns the whole text when there is no break", () => {
+    expect(firstSentence("  A rill  ")).toEqual({ first: "A rill", rest: "" });
   });
 });
