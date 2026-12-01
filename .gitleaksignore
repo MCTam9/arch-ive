@@ -1,0 +1,10 @@
+# False positives only. Every entry says what the "secret" actually is.
+#
+# SHA-256 hashes of public Hugging Face model files (Xenova/bge-small-en-v1.5),
+# pinned in web/scripts/fetch_model.mjs so the download can be verified. The
+# generic-api-key rule matched them because their keys were "tokenizer.json"
+# and "tokenizer_config.json". The file has since been restructured so the
+# rule no longer fires; these two cover the commit that still has the old
+# shape, since the secrets job scans the whole history.
+3006c69729bcaf7abc0c69eaacdbdb0c8cdee1fd:web/scripts/fetch_model.mjs:generic-api-key:31
+3006c69729bcaf7abc0c69eaacdbdb0c8cdee1fd:web/scripts/fetch_model.mjs:generic-api-key:32

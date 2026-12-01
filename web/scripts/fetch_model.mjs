@@ -26,12 +26,16 @@ const REPO = "Xenova/bge-small-en-v1.5";
 // Pinned commit. Moving it means re-running the parity check against the
 // Python model (web/tests/unit/embed.test.ts) before trusting the ranking.
 const REVISION = "ea104dacec62c0de699686887e3f920caeb4f3e3";
-const FILES = {
-  "config.json": "fa73f90bf92c8cace1fbcb709626306f2bdbc9ea3e5b5f94b440df9b6aa56350",
-  "tokenizer.json": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
-  "tokenizer_config.json": "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3",
-  "onnx/model_fp16.onnx": "4d76223b73a3fd708f009a93a830a6ed5e536b07c77d3c812ba7b35a4988d767",
-};
+// A list of records, not a { filename: hash } map: gitleaks' generic-api-key
+// rule reads `"tokenizer.json": "<64 hex chars>"` as a token assignment and
+// fails the secrets job. With the hash under its own `sha256` key, nothing
+// named like a credential is assigned a high-entropy value.
+const FILES = [
+  { name: "config.json", sha256: "fa73f90bf92c8cace1fbcb709626306f2bdbc9ea3e5b5f94b440df9b6aa56350" },
+  { name: "tokenizer.json", sha256: "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66" },
+  { name: "tokenizer_config.json", sha256: "9261e7d79b44c8195c1cada2b453e55b00aeb81e907a6664974b4d7776172ab3" },
+  { name: "onnx/model_fp16.onnx", sha256: "4d76223b73a3fd708f009a93a830a6ed5e536b07c77d3c812ba7b35a4988d767" },
+];
 
 const webRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const modelDir = path.join(webRoot, "models", REPO);
@@ -55,7 +59,7 @@ async function present(file, expected) {
   return (await sha256File(file)) === expected;
 }
 
-for (const [name, expected] of Object.entries(FILES)) {
+for (const { name, sha256: expected } of FILES) {
   const dest = path.join(modelDir, name);
   if (await present(dest, expected)) continue;
 
