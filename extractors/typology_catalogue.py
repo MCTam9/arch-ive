@@ -135,11 +135,53 @@ def _clean_body(text: str) -> str:
     return " ".join(lines)
 
 
+# A section number is dotted ("2.1", "13.3.7"). The bare two-digit number a
+# chapter divider prints as its tab ("01", "03") matches _CODE_LINE_RE too --
+# which is right for stripping it as furniture, and wrong for naming a node:
+# every chapter in the document prints one, and the tabs repeat.
+_SECTION_NUMBER_RE = re.compile(r"^\d{1,2}(\.\d{1,2}){1,3}$")
+
+
 def _section_code(text: str) -> str | None:
-    candidates = [ln.strip() for ln in text.splitlines() if _CODE_LINE_RE.match(ln.strip())]
+    """The most specific dotted section number printed on a page, or None."""
+    candidates = [ln.strip() for ln in text.splitlines() if _SECTION_NUMBER_RE.match(ln.strip())]
     if not candidates:
         return None
     return max(candidates, key=lambda c: c.count("."))
+
+
+def _toc_codes(toc: list, text_of) -> list[str | None]:
+    """One code per TOC entry, read from the page furniture -- at most once.
+
+    The number printed on a page names the deepest thing that starts there.
+    A section and its first subsection routinely share a start page
+    ("Planting + Water Usage" and its "Methodology" both open on the page
+    printing 13.3.0), so handing that page's number to every entry starting
+    on it gave a section its own child's code. Codes are the writer's upsert
+    key, so entries sharing one collapsed into a single doc_node (every
+    chapter tab became one "01 APPENDIX" node) and the tree came out wrong.
+
+    So: a page's code goes to the first of the deepest entries starting on
+    it, the others on that page get None, and a code already given to an
+    earlier entry is never given again.
+    """
+    owner_by_page: dict[int, int] = {}
+    for i, (level, _title, page) in enumerate(toc):
+        cur = owner_by_page.get(page)
+        if cur is None or level > toc[cur][0]:
+            owner_by_page[page] = i
+
+    codes: list[str | None] = [None] * len(toc)
+    used: set[str] = set()
+    for i, (_level, _title, page) in enumerate(toc):
+        if owner_by_page.get(page) != i:
+            continue
+        code = _section_code(text_of(page))
+        if code is None or code in used:
+            continue
+        used.add(code)
+        codes[i] = code
+    return codes
 
 
 def _figure_codes(text: str) -> list[str]:
@@ -212,6 +254,7 @@ class TypologyCatalogueExtractor:
         path_ref: dict[tuple[str, ...], str] = {}
         ref_range: dict[str, tuple[int, int]] = {}
         stack: list[tuple[int, str, str]] = []  # (level, ref, title)
+        codes = _toc_codes(toc, text_of)
 
         for i, (level, title, page) in enumerate(toc):
             title = " ".join(title.split())
@@ -228,7 +271,7 @@ class TypologyCatalogueExtractor:
                 stack.pop()
             parent_ref = stack[-1][1] if stack else None
             ref = f"toc-{i}"
-            code = _section_code(text_of(page))
+            code = codes[i]
             ex.nodes.append(Node(
                 node_kind=kind_by_level.get(level, "subsection"), title=title, code=code,
                 ordinal=i, page_from=page, page_to=page_to, parent_ref=parent_ref, ref=ref,

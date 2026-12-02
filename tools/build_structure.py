@@ -29,6 +29,7 @@ import pymupdf
 import psycopg
 
 from tools import db
+from tools.write_extraction import rebuild_paths
 
 _NUMERIC_CODE_RE = re.compile(r"^(\d{1,2}(?:\.\d{1,3}){1,4})\.?\s+\S")
 _ALPHA_CODE_RE = re.compile(r"^([A-Z]{2,4}\d+(?:\.\d+)+)\b\s*\S?")
@@ -55,8 +56,11 @@ def build_structure(conn: psycopg.Connection, document_id: str, path: Path) -> i
         if doc_kind == "deck" and toc:
             return _build_slides(conn, document_id, toc)
         if toc:
-            return _build_from_toc(conn, document_id, doc, toc)
-        return _build_from_headings(conn, document_id, doc)
+            n = _build_from_toc(conn, document_id, doc, toc)
+        else:
+            n = _build_from_headings(conn, document_id, doc)
+        repair_numbered_parents(conn, document_id)
+        return n
 
 
 # ── shared node writer ───────────────────────────────────────────────────
@@ -360,8 +364,150 @@ def _build_from_headings(conn: psycopg.Connection, document_id: str, doc: "pymup
     return len(candidates)
 
 
+# ── numbering beats nesting ──────────────────────────────────────────────
+#
+# Both builders above take the parent from a nesting level: the bookmark depth
+# the PDF's author happened to set, or a level guessed from the code's dot
+# count. Neither is guaranteed. framework-vol-a10-smart-city's detected
+# headings hang "2.7.4 Process" under "3.4" -- a link the section numbers
+# printed on the page contradict, and the reader sees as a wrong breadcrumb.
+#
+# The printed number is the stronger evidence, so where a node's number and
+# its parent's number disagree, the number wins: the parent becomes the
+# closest earlier node whose number is a proper prefix ("13.3.7" -> "13.3" or
+# "13.3.0"). Trailing ".0" segments are ignored for the comparison because
+# this corpus numbers a section's introduction page "13.3.0" -- the nearest
+# thing to a "13.3" node it has. Unnumbered nodes, and numbered nodes whose
+# parent does not contradict them, are left exactly as built.
+#
+# A zero-padded bare number ("01", "03") is not a section number. It is the
+# tab a chapter divider prints, and typology-multifamily prints "01" on every
+# chapter's divider. Read as a number, it made the chapter a contradicting
+# parent of all its own sections, and this repair would have pulled 132 of
+# them out of correct chapters. Those codes count as unnumbered here.
+
+_NUMBERED_RE = re.compile(r"^\d+(?:\.\d+)*$")
+
+
+def _number_key(code: str | None) -> tuple[str, ...] | None:
+    """("13", "3", "7") for "13.3.7"; trailing zero segments dropped, so
+    "13.3.0" -> ("13", "3"). None for anything that is not a plain number,
+    and for a zero-padded chapter tab ("01") -- see the note above."""
+    if not code:
+        return None
+    c = code.strip().rstrip(".")
+    if not _NUMBERED_RE.match(c):
+        return None
+    if "." not in c and len(c) > 1 and c.startswith("0"):
+        return None
+    segs = c.split(".")
+    while len(segs) > 1 and segs[-1].strip("0") == "":
+        segs.pop()
+    return tuple(segs)
+
+
+def _is_proper_prefix(a: tuple[str, ...], b: tuple[str, ...]) -> bool:
+    return len(a) < len(b) and b[: len(a)] == a
+
+
+def repair_numbered_parents(conn: psycopg.Connection, document_id: str, *, dry_run: bool = False) -> list[dict]:
+    """Re-parent numbered nodes whose parent's number contradicts their own,
+    then rebuild ltree paths so they follow parent_id again. Node ids never
+    change, so knowledge_item.node_id and everything else pointing here stay
+    valid. Idempotent. Returns one dict per move."""
+    nodes = db.all_rows(
+        conn,
+        """SELECT id, parent_id, code, title, ordinal FROM doc_node
+           WHERE document_id = %s ORDER BY ordinal, id""",
+        (document_id,),
+    )
+    by_id = {n["id"]: n for n in nodes}
+    keys = {n["id"]: _number_key(n["code"]) for n in nodes}
+
+    moves: list[dict] = []
+    for n in nodes:
+        key = keys[n["id"]]
+        parent = by_id.get(n["parent_id"]) if n["parent_id"] else None
+        if key is None or parent is None:
+            continue
+        pkey = keys[parent["id"]]
+        if pkey is None or _is_proper_prefix(pkey, key):
+            continue  # unnumbered parent, or one the numbering agrees with
+
+        # The closest earlier node whose number contains this one's.
+        best = None
+        for m in nodes:
+            if m["ordinal"] >= n["ordinal"]:
+                break
+            mkey = keys[m["id"]]
+            if mkey is not None and _is_proper_prefix(mkey, key):
+                if best is None or len(mkey) >= len(keys[best["id"]]):
+                    best = m
+        if best is None:
+            # Nothing in the document contains this number. Climb out of the
+            # contradicting branch to its first unnumbered ancestor (the
+            # volume or a titled part), or to the top.
+            up = parent
+            while up is not None and keys[up["id"]] is not None:
+                up = by_id.get(up["parent_id"]) if up["parent_id"] else None
+            best = up
+        new_parent = best["id"] if best else None
+        if new_parent == n["parent_id"]:
+            continue
+        moves.append({
+            "code": n["code"], "title": n["title"],
+            "from": parent["code"], "to": best["code"] if best else None,
+        })
+        n["parent_id"] = new_parent
+
+    if not dry_run and moves:
+        for n in nodes:
+            conn.execute("UPDATE doc_node SET parent_id = %s WHERE id = %s AND parent_id IS DISTINCT FROM %s",
+                         (n["parent_id"], n["id"], n["parent_id"]))
+        # Paths follow parent_id: each node keeps its own last label, under
+        # its (possibly new) parent's path.
+        rebuild_paths(conn, document_id)
+    return moves
+
+
+def _main() -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="Repair doc_node parents that contradict the section numbering.")
+    ap.add_argument("--repair-parents", action="store_true", required=True)
+    ap.add_argument("--document", help="document slug; all current documents when omitted")
+    ap.add_argument("--dry-run", action="store_true", help="report the moves, change nothing")
+    args = ap.parse_args()
+
+    with db.transaction() as conn:
+        docs = db.all_rows(
+            conn,
+            "SELECT id, slug FROM source_document WHERE (%s::text IS NULL OR slug = %s) ORDER BY slug",
+            (args.document, args.document),
+        )
+        total = 0
+        for d in docs:
+            moves = repair_numbered_parents(conn, d["id"], dry_run=args.dry_run)
+            total += len(moves)
+            if moves:
+                print(f"{d['slug']}: {len(moves)} re-parented")
+                for m in moves[:8]:
+                    print(f"    {m['code']} {(m['title'] or '')[:40]!r}: {m['from']} -> {m['to']}")
+                if len(moves) > 8:
+                    print(f"    ... {len(moves) - 8} more")
+        # dry_run never writes (repair_numbered_parents only UPDATEs when it is
+        # False), so there is nothing to roll back -- and an explicit rollback()
+        # inside db.transaction() raises.
+        print(f"{'would re-parent' if args.dry_run else 're-parented'} {total} node(s)")
+    return 0
+
+
 def _safe_toc(doc: "pymupdf.Document") -> list:
     try:
         return doc.get_toc() or []
     except Exception:
         return []
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

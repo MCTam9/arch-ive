@@ -27,7 +27,7 @@ import pytest
 
 from tools.pipeline import DocumentContext
 from extractors.typology_catalogue import (
-    TYPOLOGY_CATALOGUE, _clean_body, _disclaimer, _figure_codes, _section_code,
+    TYPOLOGY_CATALOGUE, _clean_body, _disclaimer, _figure_codes, _section_code, _toc_codes,
 )
 from extractors.spreadsheet import SPREADSHEET_CALCULATOR
 from extractors.deck import DECK, _measure_category
@@ -230,6 +230,11 @@ def test_typology_catalogue_page_ranges_span_children():
         assert section.page_from == 2
         assert section.page_to == 4, "must span its two real children plus the WIP one, not collapse to page 2"
 
+        # chapter, section and subsection all start on page 2; its number is the subsection's
+        code = {n.title: n.code for n in ex.nodes}
+        assert code == {"PLOT PLANNING": None, "Plot Morphology": None, "Density and FAR": "2.1.2",
+                        "More Density": "2.1.3", "WIP Subsection": "2.1.4"}
+
         guidance = {it.title: it for it in ex.items if it.item_type == "guidance"}
         assert "Density and FAR" in guidance
         assert "More Density" in guidance
@@ -251,6 +256,37 @@ def test_typology_catalogue_page_ranges_span_children():
 def test_section_code_picks_the_most_specific_decimal_code():
     text = "some heading\n2.1\n2.1.2\nDENSITY + F.A.R.\nbody text"
     assert _section_code(text) == "2.1.2"
+
+
+def test_section_code_ignores_chapter_tabs():
+    """A divider page's two-digit tab ("01") is furniture, not a section number."""
+    assert _section_code("01\nLANDSCAPE\n") is None
+    assert _section_code("01\n13.3.0\nMethodology") == "13.3.0"
+
+
+def test_toc_codes_give_a_page_number_to_one_entry_only():
+    """typology-multifamily regression. A section and its first subsection
+    start on the same page; the page's number belongs to the subsection.
+    Every chapter divider prints "01"; none of them gets a code. And no code
+    is handed out twice -- the writer upserts doc_node on code, so a repeat
+    merges two entries into one node."""
+    toc = [
+        [1, "PLOT PLANNING", 21],
+        [2, "Methodology", 22],
+        [2, "Plot Morphology", 24],
+        [3, "Area + Proportion", 24],
+        [3, "Density + F.A.R.", 26],
+        [1, "LANDSCAPE", 257],
+        [2, "Planting + Water Usage", 266],
+        [3, "Methodology", 266],
+        [3, "Water Features", 275],
+        [3, "Repeat", 276],
+    ]
+    pages = {21: "01\nPLOT PLANNING", 22: "2.0.0", 24: "2.1\n2.1.1", 26: "2.1.2",
+             257: "01\nLANDSCAPE", 266: "13.3.0", 275: "13.3.7", 276: "13.3.7"}
+    codes = _toc_codes(toc, lambda p: pages.get(p, ""))
+    assert codes == [None, "2.0.0", None, "2.1.1", "2.1.2",
+                     None, None, "13.3.0", "13.3.7", None]
 
 
 def test_figure_codes_dedupes_preserving_order():
