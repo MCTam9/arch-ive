@@ -21,13 +21,13 @@ export default async function IngestPage() {
         title="Ingest"
         meta={`${jobs.length} job${jobs.length === 1 ? "" : "s"} · ${jobs.filter((j) => !TERMINAL_STATES.has(j.state)).length} in flight`}
       >
-        What has come through the <code>inbox/</code> folder. Documents loaded through the
+        What has come through the <code className="font-mono">inbox/</code> folder. Documents loaded through the
         tools directly have no job here.
       </PageHeader>
 
       {jobs.length === 0 ? (
         <EmptyState title="No ingest jobs">
-          This view describes what came through the <code>inbox/</code> folder. The corpus was
+          This view describes what came through the <code className="font-mono">inbox/</code> folder. The corpus was
           loaded through the tools directly, so those documents have no job rows and never
           appear here.
         </EmptyState>

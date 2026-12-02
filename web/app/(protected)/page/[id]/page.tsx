@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { requireSession } from "@/lib/session";
 import { getSourcePage, type PageAsset } from "@/lib/queries";
 import { backLink } from "@/lib/links";
-import { Mono, CiteRef } from "@/components/mono";
+import { CiteRef } from "@/components/mono";
 import { PageScan } from "@/components/page-scan";
 import { DraftWrapper } from "@/components/draft-wrapper";
 import { GeneratedBlock } from "@/components/generated-mark";
@@ -111,9 +111,12 @@ export default async function SourcePageView({
                       style={{ padding: "var(--s-2)", display: "block" }}
                       aria-current={a.id === focused?.id ? "true" : undefined}
                     >
-                      <Mono className="text-muted" style={{ fontSize: "var(--fs-micro)" }}>
+                      {/* An excerpt of a sentence, so body -- the same face and
+                          size as a browse snippet and the item page's figure
+                          descriptions. It was mono at 10px. */}
+                      <span className="font-body text-muted" style={{ fontSize: "var(--fs-sm)" }}>
                         {a.vlm_description?.slice(0, 90)}…
-                      </Mono>
+                      </span>
                     </Link>
                   </li>
                 ))}

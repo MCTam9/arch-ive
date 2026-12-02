@@ -4,29 +4,19 @@
 // files that are never committed -- Jacquard 12 below is what a clone without
 // them falls back to, not decoration.
 //
-// JetBrains Mono carries the data and UI roles, and short prose; IBM Plex Sans
-// (below) only long-form source text. Silkscreen, VT323
-// and Geist were dropped rather than left loading unused.
-import { Geist_Mono, IBM_Plex_Sans, JetBrains_Mono, Jacquard_12, Pixelify_Sans } from "next/font/google";
+// Two typefaces, by decision (2026-12-01): Argent Pixel for chrome, IBM Plex
+// Sans for everything a reader reads -- UI, prose and data. JetBrains Mono
+// carried data, UI and prose before that; three faces was one too many for a
+// professional reference tool, and a monospace made long guidance slow going.
+// Numbers keep their own treatment through Plex's tabular figures and weight
+// (globals.css .font-mono), not through a second text face.
+import { IBM_Plex_Sans, Jacquard_12, Pixelify_Sans } from "next/font/google";
 
-// Long-form reading only: the paragraphs of guidance on the item page. A
-// monospaced face gives every letter the same width, which is what makes
-// "380" and "330" unmistakable in a table and what makes eight lines of prose
-// slow going. Plex Sans was drawn as the companion to a monospace, so it sits
-// beside JetBrains Mono without looking like a second design system.
 export const plexSans = IBM_Plex_Sans({
   subsets: ["latin"],
-  weight: ["400", "500"],
+  // 400 text, 500 data values and links, 600 card and record titles.
+  weight: ["400", "500", "600"],
   variable: "--font-plex-sans",
-  display: "swap",
-});
-
-export const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
-  // 400 for prose, 500/700 for the data readouts that used to rely on a
-  // different family to stand out.
-  weight: ["400", "500", "700"],
-  variable: "--font-jetbrains-mono",
   display: "swap",
 });
 
@@ -44,17 +34,4 @@ export const pixelifySans = Pixelify_Sans({
   display: "swap",
 });
 
-// Kept only as the metric-compatible fallback behind JetBrains Mono.
-export const geistMono = Geist_Mono({
-  subsets: ["latin"],
-  variable: "--font-geist-mono",
-  display: "swap",
-});
-
-export const fontVariables = [
-  jetbrainsMono.variable,
-  plexSans.variable,
-  jacquard12.variable,
-  pixelifySans.variable,
-  geistMono.variable,
-].join(" ");
+export const fontVariables = [plexSans.variable, jacquard12.variable, pixelifySans.variable].join(" ");

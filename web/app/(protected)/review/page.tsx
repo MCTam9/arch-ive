@@ -97,7 +97,7 @@ export default async function ReviewPage({
       </nav>
 
       {!canReview && (
-        <p className="font-mono" style={{ background: "var(--surface-sunken)", color: "var(--text)", border: "var(--border-width) solid var(--border-strong)", padding: "var(--s-3)", marginBottom: "var(--s-4)" }}>
+        <p className="font-body" style={{ background: "var(--surface-sunken)", color: "var(--text)", border: "var(--border-width) solid var(--border-strong)", padding: "var(--s-3)", marginBottom: "var(--s-4)" }}>
           Read-only: approving an extraction needs the editor or owner role.
         </p>
       )}
@@ -124,7 +124,7 @@ export default async function ReviewPage({
                   </DataLabel>
                 </div>
                 <DraftWrapper status={it.content_status}>
-                  {it.title && <p className="font-mono" style={{ margin: "0 0 var(--s-2)" }}>{it.title}</p>}
+                  {it.title && <p className="font-body" style={{ margin: "0 0 var(--s-2)", fontWeight: 600 }}>{it.title}</p>}
                   <p className="font-body" style={{ margin: 0 }}>{it.statement}</p>
                 </DraftWrapper>
                 <div style={{ marginTop: "var(--s-3)" }}>

@@ -193,8 +193,8 @@ export default async function BrowsePage({
             alternative, inheriting facets from co-located items, would invent
             provenance, which is the one thing this corpus must not do. */}
         {suppressed > 0 && (
-          <p className="font-mono text-muted" style={{ fontSize: "var(--fs-sm)", margin: "0 0 var(--s-4)" }}>
-            {suppressed} page and figure {suppressed === 1 ? "match is" : "matches are"} hidden:
+          <p className="font-body text-muted" style={{ fontSize: "var(--fs-sm)", margin: "0 0 var(--s-4)" }}>
+            <Mono>{suppressed}</Mono> page and figure {suppressed === 1 ? "match is" : "matches are"} hidden:
             topic, scale, level and item type describe extracted items only.
           </p>
         )}

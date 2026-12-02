@@ -67,7 +67,7 @@ export default async function LoginPage({
 
         {error && (
           <p
-            className="font-mono"
+            className="font-body"
             style={{
               // Semantic tokens, not raw ramp values. This block used to set
               // background: var(--n200) with no colour of its own, so it
