@@ -41,7 +41,9 @@ export function StatusFlag({ status }: { status: string | null | undefined }) {
   return (
     <span
       className="status-stamp font-display"
-      style={{ fontSize: "var(--fs-micro)", padding: "1px var(--s-1)" }}
+      // --fs-label, not --fs-micro: this is the bitmap face, and an inline
+      // size beats the 12px floor .font-display sets for itself.
+      style={{ fontSize: "var(--fs-label)", padding: "1px var(--s-1)" }}
     >
       {label}
     </span>

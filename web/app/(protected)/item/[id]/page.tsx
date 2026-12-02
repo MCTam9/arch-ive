@@ -269,12 +269,12 @@ export default async function ItemPage({
                 <Link
                   key={i}
                   href={browseHref({ [t.taxonomy_id]: t.id })}
-                  className="chip chip-filled font-body"
+                  className="chip chip-filled font-mono"
                 >
                   {label}
                 </Link>
               ) : (
-                <span key={i} className="chip font-body">
+                <span key={i} className="chip font-mono">
                   {label}
                 </span>
               );
@@ -507,7 +507,7 @@ function KeyFacts({ itemType, payload: p }: { itemType: "requirement" | "benchma
 
   if (itemType === "requirement") {
     const target = text(p.target_text);
-    if (target) rows.push({ label: "Target", value: <span className="font-body">{target}</span> });
+    if (target) rows.push({ label: "Target", value: <Mono>{target}</Mono> });
     const parsed = quantity(p.comparator, text(p.target_value), unit);
     if (parsed) rows.push({ label: "Threshold", value: <Mono>{parsed}</Mono> });
     if (p.level_ordinal != null || text(p.level_code)) {

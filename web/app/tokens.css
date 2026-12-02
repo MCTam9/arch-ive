@@ -119,6 +119,7 @@
   --lh-tight: 1.1;
   --lh-body: 1.5;
   --lh-mono: 1.3;
+  --lh-prose: 1.6; /* .font-prose: long-form reading wants more air than UI text */
 
   /* ---- font stacks — one definition, here, and nowhere else ----
      Argent Pixel CF is the display face, self-hosted above. The
@@ -128,18 +129,23 @@
      reach it. Anything after that is a genuine system fallback. */
   --font-display: 'Argent Pixel CF', var(--font-jacquard-12), var(--font-pixelify-sans),
     ui-monospace, monospace;
-  /* One family in both roles now. They stay separate tokens on purpose: the
-     rule that every number, unit and code renders differently from prose is
-     what stops 380 being misread as 330, and with a shared family that
-     distinction has to come from weight and letter-spacing instead of from a
-     second typeface. Changing one role later should not drag the other. */
-  --font-mono: var(--font-jetbrains-mono), var(--font-geist-mono), ui-monospace,
-    'SFMono-Regular', Menlo, Consolas, monospace;
-  --font-body: var(--font-jetbrains-mono), var(--font-geist-mono), ui-monospace,
-    'SFMono-Regular', Menlo, Consolas, monospace;
-  /* Long-form source text only -- paragraphs a reader reads rather than
-     scans. Everything else stays on --font-body. */
-  --font-prose: var(--font-plex-sans), system-ui, -apple-system, 'Segoe UI', sans-serif;
+  /* Two typefaces: the pixel display face above, and IBM Plex Sans for every
+     other role. The roles stay separate tokens on purpose: the rule that every
+     number, unit and code renders differently from prose is what stops 380
+     being misread as 330, and with one text family that distinction comes
+     from tabular figures and weight (.font-mono in globals.css). The name
+     --font-mono is kept because the role is "data", wherever it is used; it
+     is no longer a monospace. Changing one role later should not drag the
+     others. */
+  --font-sans: var(--font-plex-sans), system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: var(--font-sans);
+  --font-body: var(--font-sans);
+  /* Long-form source text. Same face as body; .font-prose gives it the
+     looser leading and the reading measure. */
+  --font-prose: var(--font-sans);
+  /* Literal machine output only (a stack trace, an error digest): the
+     system monospace, never loaded, never used for corpus data. */
+  --font-code: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
 
   /* ---- spacing — 4px grid ---- */
   --s-1: 4px;
