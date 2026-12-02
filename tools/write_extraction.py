@@ -6,7 +6,9 @@ references and knowledge_item rows (subtables, citations cascade off
 knowledge_item_id) before writing again. doc_node rows are *not* wiped; they
 are upserted by `code`, so a document's structural spine — much of it likely
 already laid down by tools/build_structure.py — is enriched rather than
-duplicated on every extraction run.
+duplicated on every extraction run. A matched node also takes the parent the
+extraction gives it (paths are rebuilt to follow), and two nodes of one
+extraction landing on the same row is a warning, not a silent merge.
 
 Two families of forward reference get resolved here:
   - `Node.parent_ref` / `Item.node_ref`   -- caller-local refs into this
@@ -150,7 +152,7 @@ def _topo_order_nodes(nodes: list[Node]) -> list[Node]:
 
 def _find_node_by_code(conn: psycopg.Connection, document_id: str, code: str) -> dict | None:
     return conn.execute(
-        "SELECT id, path::text AS path FROM doc_node WHERE document_id = %s AND code = %s",
+        "SELECT id, parent_id, path::text AS path FROM doc_node WHERE document_id = %s AND code = %s",
         (document_id, code),
     ).fetchone()
 
@@ -165,17 +167,23 @@ def _find_node_uncoded(conn: psycopg.Connection, document_id: str, node: Node,
     improved extractor is a designed workflow here, so that silently duplicated
     structure each time. Position plus kind plus title is the stable key for
     these: an extractor that emits the same tree twice emits it identically.
+
+    Titles compare with whitespace collapsed. build_structure stores a bookmark
+    title as the PDF has it ("Access +  Mobility"), an extractor usually
+    normalises it, and an exact match on that difference inserted a duplicate
+    node and dragged its children across to it.
     """
+    title = " ".join(node.title.split()) if node.title is not None else None
     return conn.execute(
-        """SELECT id, path::text AS path FROM doc_node
+        r"""SELECT id, parent_id, path::text AS path FROM doc_node
             WHERE document_id = %s
               AND code IS NULL
               AND parent_id IS NOT DISTINCT FROM %s
               AND node_kind = %s
-              AND title IS NOT DISTINCT FROM %s
+              AND btrim(regexp_replace(title, '\s+', ' ', 'g')) IS NOT DISTINCT FROM %s
               AND ordinal = %s
             LIMIT 1""",
-        (document_id, parent_id, node.node_kind, node.title, node.ordinal),
+        (document_id, parent_id, node.node_kind, title, node.ordinal),
     ).fetchone()
 
 
@@ -185,7 +193,8 @@ def _write_nodes(
     """Returns (ref -> doc_node.id map, counts)."""
     ref_map: dict[str, str] = {}
     path_by_id: dict[str, str] = {}
-    inserted = updated = 0
+    inserted = updated = reparented = 0
+    claimed_by: dict[str, str | None] = {}  # doc_node.id -> ref of the node that matched it
 
     for node in _topo_order_nodes(nodes):
         parent_id = None
@@ -205,6 +214,16 @@ def _write_nodes(
 
         if existing:
             node_id = existing["id"]
+            if node_id in claimed_by:
+                # Two nodes of one extraction landed on the same row -- almost
+                # always two entries handed the same code. They merge (the
+                # later title wins), which is how typology-multifamily once
+                # folded every chapter into a single "01 APPENDIX" node. Say so.
+                warnings.append(
+                    f"node ref={node.ref!r} code={node.code!r} matched the same doc_node as "
+                    f"ref={claimed_by[node_id]!r}; the two are merged into one node"
+                )
+            claimed_by[node_id] = node.ref
             conn.execute(
                 """UPDATE doc_node SET
                      title      = COALESCE(%s, title),
@@ -216,6 +235,20 @@ def _write_nodes(
                 (node.title, node.title_alt, node.text, node.page_from, node.page_to, node_id),
             )
             node_path = existing["path"]
+            # The extraction is the authority for the nodes it emits, nesting
+            # included. Updating everything but parent_id left a matched node
+            # wherever an earlier run (or build_structure) had hung it, so a
+            # corrected extractor could never correct the tree.
+            if parent_id is not None and parent_id != existing["parent_id"]:
+                if _is_ancestor_or_self(conn, node_id, parent_id):
+                    warnings.append(
+                        f"node ref={node.ref!r} code={node.code!r}: parent_ref {node.parent_ref!r} "
+                        "is its own descendant in the stored tree; nesting left as it was"
+                    )
+                else:
+                    conn.execute("UPDATE doc_node SET parent_id = %s WHERE id = %s", (parent_id, node_id))
+                    node_path = f"{parent_path}.{node_path.rsplit('.', 1)[-1]}" if parent_path else node_path
+                    reparented += 1
             updated += 1
         else:
             label = _ltree_label(node.code, f"{node.node_kind}_{node.ordinal}")
@@ -237,7 +270,46 @@ def _write_nodes(
         if node.ref:
             ref_map[node.ref] = node_id
 
-    return ref_map, {"nodes_inserted": inserted, "nodes_updated": updated}
+    if reparented:
+        # A moved node takes its whole stored subtree with it, including rows
+        # this extraction never emitted; paths have to follow parent_id again.
+        rebuild_paths(conn, document_id)
+    return ref_map, {"nodes_inserted": inserted, "nodes_updated": updated,
+                     "nodes_reparented": reparented}
+
+
+def _is_ancestor_or_self(conn: psycopg.Connection, node_id: str, other_id: str) -> bool:
+    """True when `node_id` is `other_id` or one of its ancestors (by parent_id)."""
+    row = conn.execute(
+        """WITH RECURSIVE up AS (
+             SELECT id, parent_id FROM doc_node WHERE id = %s
+             UNION
+             SELECT d.id, d.parent_id FROM doc_node d JOIN up ON d.id = up.parent_id
+           )
+           SELECT EXISTS (SELECT 1 FROM up WHERE id = %s) AS hit""",
+        (other_id, node_id),
+    ).fetchone()
+    return bool(row["hit"] if isinstance(row, dict) else row[0])
+
+
+def rebuild_paths(conn: psycopg.Connection, document_id: str) -> int:
+    """Make every doc_node path of a document follow parent_id again.
+
+    Each node keeps its own last label and takes its parent's path in front of
+    it. A no-op on a consistent tree. Returns the number of paths changed."""
+    cur = conn.execute(
+        """WITH RECURSIVE walk AS (
+             SELECT id, COALESCE(subpath(path, nlevel(path) - 1), 'n'::ltree) AS path
+               FROM doc_node WHERE document_id = %(d)s AND parent_id IS NULL
+             UNION ALL
+             SELECT c.id, w.path || COALESCE(subpath(c.path, nlevel(c.path) - 1), 'n'::ltree)
+               FROM doc_node c JOIN walk w ON c.parent_id = w.id
+           )
+           UPDATE doc_node n SET path = walk.path
+             FROM walk WHERE n.id = walk.id AND n.path IS DISTINCT FROM walk.path""",
+        {"d": document_id},
+    )
+    return cur.rowcount
 
 
 # ── lookup upserts ─────────────────────────────────────────────────────────

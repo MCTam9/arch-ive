@@ -305,6 +305,49 @@ def test_a_bare_code_does_not_overwrite_a_real_criterion_heading() -> None:
         f"a title that only restates the code overwrote a real heading: {title!r}")
 
 
+def test_a_matched_node_takes_the_extractions_parent() -> None:
+    """A node found by code is moved under the parent the extraction names.
+
+    The writer used to update a matched node's title and pages but never its
+    parent_id, so wherever an earlier run had hung it, it stayed -- which is
+    how typology-multifamily's Water Features ended up under
+    "01 APPENDIX > 13.3.0 Methodology" and stayed there. Its stored subtree
+    (here an uncoded child the extraction never mentions) has to follow, path
+    and all. And two extracted nodes landing on one row is said out loud.
+    """
+    sha, slug = "d" * 64, "test-writer-reparent"
+    with db.transaction() as conn:
+        document_id = _ensure_document(conn, sha, slug)
+        conn.execute("DELETE FROM doc_node WHERE document_id = %s", (document_id,))
+
+        def node(code, parent, path, ordinal):
+            return db.one(conn, """INSERT INTO doc_node (document_id, parent_id, node_kind, code, title,
+                                       ordinal, path) VALUES (%s,%s,'section',%s,%s,%s,%s) RETURNING id""",
+                          (document_id, parent, code, code or "leaf", ordinal, path))["id"]
+
+        wrong = node("9", None, "n9", 0)
+        chapter = node("1", None, "n1", 1)
+        section = node("1.1", wrong, "n9.n1_1", 2)          # hung under the wrong chapter
+        leaf = node(None, section, "n9.n1_1.leaf_3", 3)     # not in the extraction
+
+        result = write_extraction(conn, document_id, Extraction(nodes=[
+            Node(ref="ch", node_kind="chapter", code="1", title="One", ordinal=1),
+            Node(ref="sec", node_kind="section", code="1.1", title="One.One", ordinal=2, parent_ref="ch"),
+            Node(ref="dup", node_kind="section", code="1.1", title="Also One.One", ordinal=3, parent_ref="ch"),
+        ]))
+        rows = {r["id"]: r for r in db.all_rows(
+            conn, "SELECT id, parent_id, path::text AS path FROM doc_node WHERE document_id = %s",
+            (document_id,))}
+        conn.execute("DELETE FROM source_document WHERE id = %s", (document_id,))
+
+    assert rows[section]["parent_id"] == chapter
+    assert rows[section]["path"] == "n1.n1_1"
+    assert rows[leaf]["path"] == "n1.n1_1.leaf_3", "the stored subtree's paths must follow the move"
+    assert len(rows) == 4, "matched by code: nothing new inserted"
+    assert result["nodes_reparented"] == 1
+    assert any("merged into one node" in w for w in result["warnings"]), result["warnings"]
+
+
 def test_roundtrip() -> None:
     """pytest entry point."""
     results = _checks()

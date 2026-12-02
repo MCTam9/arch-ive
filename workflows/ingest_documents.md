@@ -419,7 +419,7 @@ Two things it cannot rebuild, and both are reasons to read the dry run first:
   unresolved — finish with `python3 -m tools.resolve_references --yes`.
 
 What survives untouched: `source_page`, `source_asset` and page renders (this
-never runs the `pages` stage), `doc_node` (the writer upserts on `code`), the
+never runs the `pages` stage), `doc_node` (the writer upserts on `code`, and moves a matched node under the parent the extraction gives it), the
 lookup tables, and **figure chunks** — they hang off `source_asset`, not
 `knowledge_item`, and are not this stage's to delete.
 
@@ -478,6 +478,30 @@ which stays a deliberate act with `tools/fetch_original.py` behind it.
   including the guard that refuses to delete a scale anything still points at
   and the check that fails loudly when RLS is hiding the table rather than
   reporting the rows already gone.
+- **Two section trees for one document, items on the broken one.** `doc_node`
+  is upserted on `code`, so an extractor that hands two nodes the same code
+  merges them into one row -- quietly, until 2026-12-01; it is a warning now.
+  The trap is reading a node's code off the page text: the number printed on a
+  page belongs to the *deepest* entry starting there, not to every entry that
+  does, and a chapter divider's two-digit tab (`01`) is not a section number at
+  all. `extractors/typology_catalogue.py` did both, and typology-multifamily
+  got a second tree in which every chapter was one node titled "01 APPENDIX"
+  and Water Features sat under "13.3.0 Methodology". If a node code comes from
+  page text, give it to one entry, take only dotted numbers, never reuse one.
+  To repair a document without re-extracting it -- re-extraction resets every
+  review decision -- `python3 -m tools.repair_doc_nodes --document <slug>`
+  (dry run; `--yes` to write) re-runs the fixed extractor in memory, matches
+  stored items to extracted ones, moves them onto the bookmark tree and drops
+  the old nodes. Item ids, review status, facets, stage links and embeddings
+  stay; it refuses rather than leave any item unmatched. The local fix does not
+  reach Neon until the next sync.
+  For the milder case -- one tree, but a few numbered nodes hanging under a
+  parent whose number contradicts theirs ("2.7.4" under "3.4") --
+  `python3 -m tools.build_structure --repair-parents --dry-run` lists the
+  moves; drop `--dry-run` to apply, `--document <slug>` to limit it. It
+  re-parents to the closest earlier node whose number contains the child's
+  and leaves unnumbered nodes and zero-padded chapter tabs alone. New builds
+  run it automatically; the CLI is for data built before 2026-12-01.
 - **Zero items from a document.** Not automatically a bug. Check the persisted
   warnings before assuming so:
   ```sql
